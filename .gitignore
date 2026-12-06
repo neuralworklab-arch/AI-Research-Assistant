@@ -17,3 +17,5 @@ __pycache__/
 .vscode/
 .idea/
 Research_Assistant_Architecture_Proposal.pdf
+.agents/
+.claude/
