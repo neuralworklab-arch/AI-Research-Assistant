@@ -1,0 +1,246 @@
+"""LangGraph-backed Research Assistant agent pipeline."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from dataclasses import dataclass, field
+from typing import Any
+
+from langchain.agents import create_agent
+from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_groq import ChatGroq
+
+from research_assistant.config import Settings, load_settings
+from research_assistant.prompts import RESEARCH_SYSTEM_PROMPT
+from research_assistant.tools import fetch_webpage, web_search
+
+_RESULT_BLOCK_RE = re.compile(
+    r"(?:\[\d+\]\s*)?Title:\s*(?P<title>[^\n]+)\n"
+    r"URL:\s*(?P<url>https?://[^\s\n]+)\n"
+    r"(?:Snippet|Excerpt):\s*(?P<snippet>[^\n]+)",
+    re.MULTILINE,
+)
+
+
+@dataclass(frozen=True)
+class ResearchStep:
+    """Single tool invocation captured from the agent execution trace."""
+
+    tool_name: str
+    tool_input: dict[str, Any]
+    output_preview: str
+
+
+@dataclass(frozen=True)
+class ResearchResult:
+    """Final output returned by `run_research`."""
+
+    query: str
+    answer: str = ""
+    sources: list[dict[str, Any]] = field(default_factory=list)
+    steps: list[ResearchStep] = field(default_factory=list)
+    search_backend: str = "DuckDuckGo"
+    model_name: str = ""
+    tracing_enabled: bool = False
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        """True when the run completed without an error."""
+        return self.error is None
+
+
+def _coerce_text(content: Any) -> str:
+    """Normalize LangChain message content (string or content-part list) into text."""
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and "text" in item:
+                parts.append(str(item["text"]))
+        return "\n".join(part for part in parts if part).strip()
+    return str(content or "").strip()
+
+
+def extract_steps_and_sources(
+    messages: list[BaseMessage] | list[dict[str, Any]],
+) -> tuple[list[ResearchStep], list[dict[str, Any]]]:
+    """Extract tool call steps and deduplicated URLs observed in tool outputs."""
+    pending_calls: dict[str, tuple[str, dict[str, Any]]] = {}
+    steps: list[ResearchStep] = []
+    sources: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+
+    for msg in messages:
+        if isinstance(msg, AIMessage):
+            for call in msg.tool_calls or []:
+                call_id = str(call.get("id") or "")
+                name = str(call.get("name") or "unknown")
+                args = dict(call.get("args") or {})
+                if call_id:
+                    pending_calls[call_id] = (name, args)
+                else:
+                    steps.append(ResearchStep(tool_name=name, tool_input=args, output_preview=""))
+        elif isinstance(msg, ToolMessage):
+            raw_text = _coerce_text(msg.content)
+            call_id = str(getattr(msg, "tool_call_id", "") or "")
+            tool_name, tool_args = pending_calls.pop(
+                call_id, (str(getattr(msg, "name", "") or "tool"), {})
+            )
+            preview = raw_text[:400] + ("..." if len(raw_text) > 400 else "")
+            steps.append(
+                ResearchStep(tool_name=tool_name, tool_input=tool_args, output_preview=preview)
+            )
+
+            for match in _RESULT_BLOCK_RE.finditer(raw_text):
+                url = match.group("url").strip().rstrip(".,)")
+                if url in seen_urls:
+                    continue
+                seen_urls.add(url)
+                sources.append(
+                    {
+                        "index": len(sources) + 1,
+                        "title": match.group("title").strip(),
+                        "url": url,
+                        "snippet": match.group("snippet").strip(),
+                    }
+                )
+
+    return steps, sources
+
+
+def _extract_final_answer(messages: list[BaseMessage]) -> str:
+    """Return the last non-empty AI response text from the agent state."""
+    for msg in reversed(messages):
+        if isinstance(msg, AIMessage):
+            text = _coerce_text(msg.content)
+            if text:
+                return text
+    return ""
+
+
+def build_research_agent(settings: Settings) -> Any:
+    """Construct the bounded LangChain v1 / LangGraph research agent."""
+    settings.validate()
+    model = ChatGroq(
+        model=settings.groq_model,
+        api_key=settings.groq_api_key,
+        temperature=0.1,
+    )
+    return create_agent(
+        model=model,
+        tools=[web_search, fetch_webpage],
+        system_prompt=RESEARCH_SYSTEM_PROMPT,
+        middleware=[
+            ModelCallLimitMiddleware(
+                run_limit=settings.max_model_calls,
+                exit_behavior="end",
+            ),
+            ToolCallLimitMiddleware(
+                run_limit=settings.max_tool_calls,
+                exit_behavior="continue",
+            ),
+        ],
+    )
+
+
+def run_research(
+    query: str,
+    settings: Settings | None = None,
+    *,
+    agent_override: Any | None = None,
+) -> ResearchResult:
+    """Run an end-to-end research query and return grounded output + observed sources."""
+    cleaned_query = (query or "").strip()
+    active_settings = settings or load_settings()
+
+    if not cleaned_query:
+        return ResearchResult(
+            query="",
+            search_backend=active_settings.search_backend,
+            model_name=active_settings.groq_model,
+            tracing_enabled=active_settings.tracing_enabled,
+            error="Please enter a non-empty research question.",
+        )
+
+    try:
+        if agent_override is None:
+            agent = build_research_agent(active_settings)
+        else:
+            agent = agent_override
+
+        state = agent.invoke(
+            {"messages": [{"role": "user", "content": cleaned_query}]},
+            config={"recursion_limit": active_settings.recursion_limit},
+        )
+    except ValueError as exc:
+        return ResearchResult(
+            query=cleaned_query,
+            search_backend=active_settings.search_backend,
+            model_name=active_settings.groq_model,
+            tracing_enabled=active_settings.tracing_enabled,
+            error=str(exc),
+        )
+    except Exception as exc:
+        return ResearchResult(
+            query=cleaned_query,
+            search_backend=active_settings.search_backend,
+            model_name=active_settings.groq_model,
+            tracing_enabled=active_settings.tracing_enabled,
+            error=f"Research run failed: {exc}",
+        )
+
+    messages = list(state.get("messages", [])) if isinstance(state, dict) else []
+    steps, sources = extract_steps_and_sources(messages)
+    answer = _extract_final_answer(messages)
+
+    if not answer:
+        return ResearchResult(
+            query=cleaned_query,
+            sources=sources,
+            steps=steps,
+            search_backend=active_settings.search_backend,
+            model_name=active_settings.groq_model,
+            tracing_enabled=active_settings.tracing_enabled,
+            error="The agent finished without generating a final summary.",
+        )
+
+    return ResearchResult(
+        query=cleaned_query,
+        answer=answer,
+        sources=sources,
+        steps=steps,
+        search_backend=active_settings.search_backend,
+        model_name=active_settings.groq_model,
+        tracing_enabled=active_settings.tracing_enabled,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint for quick end-to-end verification."""
+    parser = argparse.ArgumentParser(description="Run the Research Assistant from the CLI.")
+    parser.add_argument("query", nargs="*", help="Research question or topic")
+    args = parser.parse_args(argv)
+    query = " ".join(args.query).strip()
+
+    result = run_research(query)
+    if not result.ok:
+        print(f"Error: {result.error}", file=sys.stderr)
+        return 1
+
+    print(result.answer)
+    if result.sources:
+        print("\nVerified Sources Observed in Tool Calls:")
+        for src in result.sources:
+            print(f"[{src['index']}] {src['title']} — {src['url']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
