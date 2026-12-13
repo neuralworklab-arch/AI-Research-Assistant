@@ -133,3 +133,54 @@ def test_extract_steps_and_sources_handles_fetch_webpage_output() -> None:
     assert len(sources) == 1
     assert sources[0]["title"] == "Page A"
     assert sources[0]["snippet"] == "Detailed facts."
+
+
+def test_run_research_passes_windowed_history_and_quoted_text() -> None:
+    captured_messages = []
+
+    class FakeMultiTurnAgent:
+        def invoke(self, payload, config=None):
+            captured_messages.extend(payload["messages"])
+            return {"messages": [AIMessage(content="Clarified response [1].")]}
+
+    history = [
+        {"role": "user", "content": f"Turn {i}"} if i % 2 == 0 else {"role": "assistant", "content": "A" * 2000}
+        for i in range(10)
+    ]
+
+    settings = Settings(groq_api_key="gsk_test_key")
+    result = run_research(
+        "Explain what this means",
+        settings=settings,
+        chat_history=history,
+        quoted_text="bounded ReAct loop",
+        agent_override=FakeMultiTurnAgent(),
+    )
+
+    assert result.ok
+    assert result.answer == "Clarified response [1]."
+    # 8 windowed history messages + 1 current turn = 9 messages
+    assert len(captured_messages) == 9
+    assert len(captured_messages[1]["content"]) == 1500
+    assert 'Regarding this excerpt from our previous conversation:\n> "bounded ReAct loop"' in captured_messages[-1]["content"]
+    assert "Question: Explain what this means" in captured_messages[-1]["content"]
+
+
+def test_streamlit_app_renders_chat_history_and_sidebar(monkeypatch, tmp_path) -> None:
+    from pathlib import Path
+
+    from streamlit.testing.v1 import AppTest
+
+    import research_assistant.storage as storage_mod
+
+    monkeypatch.setattr(storage_mod, "DEFAULT_CHAT_DB_PATH", tmp_path / "ui_test.db")
+    store = storage_mod.ChatStore(db_path=tmp_path / "ui_test.db")
+    sess = store.create_session()
+    store.add_message(sess.id, role="user", content="What is LangGraph?")
+    store.add_message(sess.id, role="assistant", content="LangGraph orchestrates stateful agents.")
+
+    app_path = Path(__file__).resolve().parents[1] / "app.py"
+    at = AppTest.from_file(app_path).run()
+    assert not at.exception, at.exception
+    assert at.title[0].value == "Research Assistant"
+    assert any("What is LangGraph?" in b.label for b in at.sidebar.button)

@@ -12,10 +12,10 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
+# Local chat history database
+.research_assistant_chats.db*
+
 # OS & editor artifacts
 .DS_Store
 .vscode/
 .idea/
-Research_Assistant_Architecture_Proposal.pdf
-.agents/
-.claude/

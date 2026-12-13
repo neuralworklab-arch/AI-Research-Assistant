@@ -150,10 +150,50 @@ def build_research_agent(settings: Settings) -> Any:
     )
 
 
+MAX_HISTORY_MESSAGES = 8
+MAX_HISTORY_MESSAGE_CHARS = 1500
+
+
+def _build_conversation_messages(
+    query: str,
+    *,
+    chat_history: list[dict[str, str]] | None = None,
+    quoted_text: str | None = None,
+) -> list[dict[str, str]]:
+    """Build a bounded message list combining recent chat history and the current query."""
+    messages: list[dict[str, str]] = []
+    if chat_history:
+        for item in chat_history[-MAX_HISTORY_MESSAGES:]:
+            role = str(item.get("role") or "").strip().lower()
+            content = str(item.get("content") or "").strip()
+            if role not in {"user", "assistant"} or not content:
+                continue
+            if len(content) > MAX_HISTORY_MESSAGE_CHARS:
+                content = content[: MAX_HISTORY_MESSAGE_CHARS - 3].rstrip() + "..."
+            messages.append({"role": role, "content": content})
+
+    clean_quote = " ".join((quoted_text or "").split()).strip()
+    if clean_quote:
+        if len(clean_quote) > 800:
+            clean_quote = clean_quote[:797].rstrip() + "..."
+        prompt_text = (
+            "Regarding this excerpt from our previous conversation:\n"
+            f'> "{clean_quote}"\n\n'
+            f"Question: {query}"
+        )
+    else:
+        prompt_text = query
+
+    messages.append({"role": "user", "content": prompt_text})
+    return messages
+
+
 def run_research(
     query: str,
     settings: Settings | None = None,
     *,
+    chat_history: list[dict[str, str]] | None = None,
+    quoted_text: str | None = None,
     agent_override: Any | None = None,
 ) -> ResearchResult:
     """Run an end-to-end research query and return grounded output + observed sources."""
@@ -169,6 +209,12 @@ def run_research(
             error="Please enter a non-empty research question.",
         )
 
+    conversation_messages = _build_conversation_messages(
+        cleaned_query,
+        chat_history=chat_history,
+        quoted_text=quoted_text,
+    )
+
     try:
         if agent_override is None:
             agent = build_research_agent(active_settings)
@@ -176,7 +222,7 @@ def run_research(
             agent = agent_override
 
         state = agent.invoke(
-            {"messages": [{"role": "user", "content": cleaned_query}]},
+            {"messages": conversation_messages},
             config={"recursion_limit": active_settings.recursion_limit},
         )
     except ValueError as exc:

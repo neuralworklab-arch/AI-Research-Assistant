@@ -1,159 +1,131 @@
-# 🔎 AI Research Assistant
+# Research Assistant (Capstone Option 3)
 
-A multi-step **web research agent** that takes a question, searches the live web, reads promising pages, and writes a structured report where **every claim is backed by a verified inline citation** (`[1]`, `[2]`, …).
+A multi-step **Research Assistant** built with **LangChain v1 / LangGraph (`create_agent`)**, **Groq (`ChatGroq`)**, **Tavily Search with automatic DuckDuckGo fallback**, **LangSmith tracing**, and a minimal **Streamlit** UI.
 
-Built with **LangChain v1 + LangGraph**, **Groq**, **Tavily / DuckDuckGo**, **LangSmith** tracing and a minimal **Streamlit** UI.
+It searches the web, gathers and inspects evidence, synthesizes findings, and cites verified URLs observed during the run.
 
-![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
-![LangChain](https://img.shields.io/badge/LangChain-v1-green)
-![LangGraph](https://img.shields.io/badge/LangGraph-agent-orange)
-![Groq](https://img.shields.io/badge/LLM-Groq-black)
-![Streamlit](https://img.shields.io/badge/UI-Streamlit-red)
-![License](https://img.shields.io/badge/License-MIT-yellow)
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the ASCII architecture diagrams and Phase 4 Architecture Review.
 
 ---
 
-## ✨ Features
+## Features
 
-- **Reason/Act agent loop**: the model decides what evidence is missing, calls tools, and synthesizes the answer (not a single-shot prompt).
-- **Two tools**: `web_search` (Tavily, with automatic DuckDuckGo fallback) and `fetch_webpage` (reads a page and extracts clean text).
-- **Grounded answers only**: the prompt forbids facts or URLs that did not come from tool outputs, and reports gaps when evidence is insufficient.
-- **Verified sources**: the sources list is extracted from URLs the tools actually returned, not from what the model claims.
-- **Loop guardrails**: capped model calls, tool calls and graph recursion, so the agent cannot run away.
-- **Observability**: every prompt, model call, tool call and latency is traced in LangSmith.
-- **Two interfaces**: Streamlit web UI and a CLI.
-- **Graceful failures**: clear error messages for empty queries, invalid URLs, missing API keys and network errors.
+- **Multi-Turn Persistent Chat & Sidebar History**: Continue follow-up conversations in the same chat thread, switch between saved chats in the left sidebar (`Chat History`), start `+ New Chat`, or delete old chats (persisted locally via SQLite in `.research_assistant_chats.db`).
+- **Highlight-to-Ask Selection Popup**: Highlight any word or sentence inside an assistant response to trigger a floating **💬 Ask Question** popup button and ask targeted follow-up questions about that exact excerpt.
+- **Bounded Multi-Step Agent Loop**: Uses LangChain v1 `create_agent` (compiled on LangGraph) with `ModelCallLimitMiddleware`, `ToolCallLimitMiddleware`, and `recursion_limit` to prevent runaway loops.
+- **Web Search with Zero-Key Fallback**: Uses **Tavily** when `TAVILY_API_KEY` is configured and automatically falls back to **DuckDuckGo (`ddgs`)** when unset or unavailable.
+- **Webpage Verification**: Optional `fetch_webpage` tool extracts readable page text (capped at 3,000 characters to avoid context overflow).
+- **Grounded Citations**: Core prompt enforces strict evidence boundaries and `[n]` inline citations backed by tool-observed URLs.
+- **LangSmith Tracing**: Pre-wired via `.env` (`LANGSMITH_TRACING=true` / `LANGCHAIN_TRACING_V2=true`).
+- **Graceful Failure Handling**: Clear error reporting for empty queries, missing `GROQ_API_KEY`, invalid URLs, or search outages.
 
-## 🧱 Tech Stack
+---
 
-| Layer | Technology |
-|---|---|
-| Agent orchestration | `langchain` (`create_agent`) + `langgraph` |
-| LLM | `langchain-groq` (`ChatGroq`), default model `llama-3.3-70b-versatile` |
-| Web search (primary) | `langchain-tavily` (`TavilySearch`) |
-| Web search (fallback) | `ddgs` (DuckDuckGo), no key needed |
-| Page reader | `httpx` + `beautifulsoup4` |
-| Guardrails | `ModelCallLimitMiddleware`, `ToolCallLimitMiddleware` |
-| Tracing | `langsmith` |
-| UI / CLI | `streamlit`, `python -m research_assistant` |
-| Config / tests | `python-dotenv`, `pytest` |
+## Setup
 
-## 🏗️ How It Works
+### 1. Create a virtual environment & install dependencies
 
-```
-User question
-     │
-     ▼
-Validate query + GROQ_API_KEY  ──(invalid)──►  Graceful error result
-     │
-     ▼
-LangGraph agent loop (ChatGroq + tools)
-  ├─ web_search(query)   → Tavily, or DuckDuckGo fallback (top 5, 500-char snippets)
-  └─ fetch_webpage(url)  → httpx + BeautifulSoup (max 3,000 chars)
-     │
-     ▼
-Cited Markdown report
-     │
-     ▼
-Source verifier: collect URLs actually seen in tool outputs
-     │
-     ▼
-Streamlit / CLI: report + verified sources + tool steps
-```
-
-Report structure: **Summary → Key Findings → Evidence Gaps & Caveats → Sources**.
-
-## 🛡️ Guardrails & Risk Handling
-
-| Risk | Mitigation |
-|---|---|
-| Runaway agent loops | Max 8 model calls, max 6 tool calls, recursion limit 16 |
-| Hallucinated citations | Prompt forbids untooled URLs; sources are extracted from `ToolMessage` outputs |
-| Context overflow | Search capped at 5 results with 500-char snippets; page text truncated to 3,000 chars |
-| API / network failures | Tavily → DuckDuckGo fallback; actionable error messages |
-
-## 📁 Project Structure
-
-```
-research-assistant/
-├── app.py                      # Streamlit UI
-├── src/research_assistant/
-│   ├── __main__.py             # CLI entrypoint
-│   ├── config.py               # .env loading and validation
-│   ├── prompts.py              # Grounded system prompt
-│   ├── tools.py                # web_search and fetch_webpage
-│   └── agent.py                # Agent loop, guardrails, source verification
-├── tests/
-│   ├── test_tools.py
-│   └── test_agent.py
-├── requirements.txt
-├── .env.example
-└── .gitignore
-```
-
-## 🚀 Getting Started
-
-### 1. Clone and install
-
+Using `uv`:
 ```bash
-git clone https://github.com/neuralworklab-arch/AI-Research-Assistant.git
-cd AI-Research-Assistant
-python -m venv venv
-source venv/bin/activate        # Windows: venv\Scripts\activate
-pip install -r requirements.txt
+uv venv .venv --python python3
+uv pip install --python .venv/bin/python -r requirements.txt
+uv pip install --python .venv/bin/python -e ".[dev]"
 ```
 
-### 2. Configure environment
+Or using `pip`:
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+pip install -e ".[dev]"
+```
+
+### 2. Configure environment variables
+
+Copy `.env.example` to `.env` and add your keys (never commit `.env`):
 
 ```bash
 cp .env.example .env
 ```
 
-Then edit `.env`:
+Required:
+- `GROQ_API_KEY`: Your Groq API key.
 
-| Variable | Required | Description |
-|---|---|---|
-| `GROQ_API_KEY` | ✅ | Get one at [console.groq.com](https://console.groq.com) |
-| `TAVILY_API_KEY` | optional | If unset, DuckDuckGo is used automatically |
-| `GROQ_MODEL` | optional | Defaults to `llama-3.3-70b-versatile` |
-| `LANGSMITH_TRACING` | optional | Set `true` to enable tracing |
-| `LANGSMITH_API_KEY` | optional | Needed when tracing is enabled |
-| `LANGSMITH_PROJECT` | optional | e.g. `capstone-research-assistant` |
+Optional:
+- `GROQ_MODEL`: Defaults to `llama-3.3-70b-versatile`.
+- `TAVILY_API_KEY`: Optional. If omitted, searches automatically use DuckDuckGo.
+- `LANGSMITH_API_KEY` / `LANGCHAIN_API_KEY` and `LANGSMITH_TRACING=true` / `LANGCHAIN_TRACING_V2=true`: Enables LangSmith tracing for project `capstone-research-assistant`.
 
-> ⚠️ Never commit your `.env` file. It is already listed in `.gitignore`.
+---
 
-### 3. Run
+## Running the App
 
-**Web UI**
+### Streamlit UI
 ```bash
-streamlit run app.py
+.venv/bin/streamlit run app.py
 ```
 
-**CLI**
+### CLI Smoke Run
 ```bash
-python -m research_assistant "What are the latest developments in solid-state batteries?"
+.venv/bin/python -m research_assistant "What are the main tradeoffs between LangGraph and CrewAI?"
 ```
 
-### 4. Run tests
-
+### Automated Tests
 ```bash
-pytest
+.venv/bin/pytest -v
 ```
 
-The suite covers normal flows and failure cases (empty query, missing key, bad URL, search fallback).
+---
 
-## 🔭 Future Improvements
+## Deploying to Streamlit Community Cloud
 
-- Persistent history across sessions
-- Export reports to PDF / Markdown
-- Streaming responses in the UI
-- Source quality scoring and deduplication by domain
-- Support for more LLM providers
+1. Push this repository (without `.env` or `.venv`) to GitHub.
+2. Open [share.streamlit.io](https://share.streamlit.io), click **New app**, select your repository, branch `main`, and main file path `app.py`.
+3. Under **Advanced settings → Secrets**, add your keys in TOML format:
+   ```toml
+   GROQ_API_KEY = "gsk_your_groq_key"
+   GROQ_MODEL = "openai/gpt-oss-120b"
+   TAVILY_API_KEY = ""
+   LANGCHAIN_TRACING_V2 = "true"
+   LANGSMITH_TRACING = "true"
+   LANGSMITH_API_KEY = ""
+   LANGCHAIN_API_KEY = ""
+   LANGSMITH_PROJECT = "capstone-research-assistant"
+   LANGCHAIN_PROJECT = "capstone-research-assistant"
+   ```
+4. Click **Deploy** and update the live app URL below once deployed.
 
-## 👤 Author
+- **Live App:** *(Add your Streamlit URL here after deploying)*
 
-**Abdulsamad**, GitHub: [@neuralworklab-arch](https://github.com/neuralworklab-arch)
+---
 
-## 📄 License
+## Project Structure
 
-Released under the [MIT License](LICENSE).
+```text
+research-assistant/
+├── app.py                        # Minimal Streamlit UI
+├── ARCHITECTURE.md               # ASCII system & sequence diagrams + design review
+├── pyproject.toml                # Package metadata & dependencies
+├── requirements.txt              # Frozen dependencies for reproducibility
+├── .env.example                  # Template for API keys & LangSmith tracing
+├── .gitignore                    # Keeps .env and caches out of Git
+├── src/
+│   └── research_assistant/
+│       ├── __init__.py
+│       ├── config.py             # Env loading, validation, LangSmith setup
+│       ├── prompts.py            # Core grounded research & citation prompt
+│       ├── tools.py              # web_search (Tavily + DDG fallback) & fetch_webpage
+│       └── agent.py              # create_agent + ChatGroq pipeline & source verifier
+└── tests/
+    ├── test_tools.py             # Search fallback, formatting, webpage fetch tests
+    └── test_agent.py             # Orchestration & graceful failure-case tests
+```
+
+---
+
+## Next Improvements
+
+- Add structured JSON/Pydantic output mode for programmatic downstream consumers.
+- Persist research reports and citations to SQLite or Markdown exports.
+- Add domain/date filtering controls in the Streamlit sidebar.
+- Deploy to Streamlit Community Cloud with secrets configured in the dashboard.
