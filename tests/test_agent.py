@@ -184,3 +184,32 @@ def test_streamlit_app_renders_chat_history_and_sidebar(monkeypatch, tmp_path) -
     assert not at.exception, at.exception
     assert at.title[0].value == "Research Assistant"
     assert any("What is LangGraph?" in b.label for b in at.sidebar.button)
+
+
+def test_run_research_retries_without_fetch_on_groq_tool_use_failed(monkeypatch) -> None:
+    calls = []
+
+    class BrokenFetchAgent:
+        def invoke(self, payload, config=None):
+            raise RuntimeError(
+                "Error code: 400 - {'error': {'code': 'tool_use_failed', 'message': 'did not match schema'}}"
+            )
+
+    class SearchOnlyAgent:
+        def invoke(self, payload, config=None):
+            return {"messages": [AIMessage(content="Recovered via web_search only [1].")]}
+
+    def fake_builder(settings, *, include_fetch: bool = True):
+        calls.append(include_fetch)
+        return BrokenFetchAgent() if include_fetch else SearchOnlyAgent()
+
+    import research_assistant.agent as agent_mod
+
+    monkeypatch.setattr(agent_mod, "build_research_agent", fake_builder)
+
+    settings = Settings(groq_api_key="gsk_test_key")
+    result = run_research("Compare LangGraph and CrewAI", settings=settings)
+
+    assert calls == [True, False]
+    assert result.ok
+    assert result.answer == "Recovered via web_search only [1]."

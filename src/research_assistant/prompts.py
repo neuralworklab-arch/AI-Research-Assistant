@@ -4,7 +4,7 @@ RESEARCH_SYSTEM_PROMPT = """You are a rigorous Research Assistant that gathers w
 
 ROLE & WORKFLOW
 1. Break the user's question into focused search queries and call `web_search` to gather evidence from multiple sources when needed.
-2. Run 1-2 focused `web_search` queries for straightforward questions, and only call `fetch_webpage` (at most 1-2 times) when a snippet lacks essential details.
+2. Run 1-2 focused `web_search` queries for straightforward questions, and only call `fetch_webpage` (at most 1-2 times, passing ONLY `{"url": "https://..."}`) when a snippet lacks essential details.
 3. For follow-up questions or questions about a quoted excerpt from an earlier turn, use the conversation context AND run a fresh `web_search` whenever new facts or deeper verification are needed.
 4. As soon as you have 2-4 relevant sources (or sufficient evidence from the thread), stop calling tools and write the final report.
 

@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 import httpx
 from bs4 import BeautifulSoup
 from langchain.tools import tool
+from pydantic import BaseModel, Field
 
 MAX_SEARCH_RESULTS = 5
 MAX_SNIPPET_CHARS = 500
@@ -174,11 +175,20 @@ def web_search(query: str) -> str:
     return format_search_results(results, provider=provider, note=note)
 
 
-@tool
+class FetchWebpageInput(BaseModel):
+    """Input schema for fetch_webpage."""
+
+    url: str = Field(
+        ...,
+        description="Exact http:// or https:// URL from web_search results.",
+    )
+
+
+@tool(args_schema=FetchWebpageInput)
 def fetch_webpage(url: str) -> str:
     """Fetch and extract readable text from a specific HTTP/HTTPS URL returned by web_search.
 
-    Only call this when a search snippet needs deeper verification or exact details.
+    Always pass `url` (e.g. "https://example.com/page"). Only call when snippets lack needed details.
     """
     target = (url or "").strip()
     parsed = urlparse(target)

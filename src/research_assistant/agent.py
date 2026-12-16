@@ -125,7 +125,7 @@ def _extract_final_answer(messages: list[BaseMessage]) -> str:
     return ""
 
 
-def build_research_agent(settings: Settings) -> Any:
+def build_research_agent(settings: Settings, *, include_fetch: bool = True) -> Any:
     """Construct the bounded LangChain v1 / LangGraph research agent."""
     settings.validate()
     model = ChatGroq(
@@ -133,9 +133,10 @@ def build_research_agent(settings: Settings) -> Any:
         api_key=settings.groq_api_key,
         temperature=0.1,
     )
+    tools = [web_search, fetch_webpage] if include_fetch else [web_search]
     return create_agent(
         model=model,
-        tools=[web_search, fetch_webpage],
+        tools=tools,
         system_prompt=RESEARCH_SYSTEM_PROMPT,
         middleware=[
             ModelCallLimitMiddleware(
@@ -234,13 +235,32 @@ def run_research(
             error=str(exc),
         )
     except Exception as exc:
-        return ResearchResult(
-            query=cleaned_query,
-            search_backend=active_settings.search_backend,
-            model_name=active_settings.groq_model,
-            tracing_enabled=active_settings.tracing_enabled,
-            error=f"Research run failed: {exc}",
-        )
+        err_text = str(exc)
+        if agent_override is None and (
+            "tool_use_failed" in err_text or "did not match schema" in err_text
+        ):
+            try:
+                fallback_agent = build_research_agent(active_settings, include_fetch=False)
+                state = fallback_agent.invoke(
+                    {"messages": conversation_messages},
+                    config={"recursion_limit": active_settings.recursion_limit},
+                )
+            except Exception as fallback_exc:
+                return ResearchResult(
+                    query=cleaned_query,
+                    search_backend=active_settings.search_backend,
+                    model_name=active_settings.groq_model,
+                    tracing_enabled=active_settings.tracing_enabled,
+                    error=f"Research run failed: {fallback_exc}",
+                )
+        else:
+            return ResearchResult(
+                query=cleaned_query,
+                search_backend=active_settings.search_backend,
+                model_name=active_settings.groq_model,
+                tracing_enabled=active_settings.tracing_enabled,
+                error=f"Research run failed: {exc}",
+            )
 
     messages = list(state.get("messages", [])) if isinstance(state, dict) else []
     steps, sources = extract_steps_and_sources(messages)
