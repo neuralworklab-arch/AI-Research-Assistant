@@ -1,6 +1,6 @@
 Live Demo https://neuralarch-research.streamlit.app/
 
-# Research Assistant (Capstone Option 3)
+# Research Assistant
 
 A multi-step **Research Assistant** built with **LangChain v1 / LangGraph (`create_agent`)**, **Groq (`ChatGroq`)**, **Tavily Search with automatic DuckDuckGo fallback**, **LangSmith tracing**, and a minimal **Streamlit** UI.
 
