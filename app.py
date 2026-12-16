@@ -298,6 +298,7 @@ def main() -> None:
         st.divider()
         with st.expander("Configuration", expanded=False):
             st.markdown(f"**Model:** `{settings.groq_model}`")
+            st.markdown(f"**Fallback / Summary Model:** `{settings.groq_summary_model}`")
             st.markdown(f"**Search:** {settings.search_backend}")
             tracing_label = (
                 f"ON (`{settings.langsmith_project}`)" if settings.tracing_enabled else "OFF"

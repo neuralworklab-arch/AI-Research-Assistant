@@ -14,9 +14,9 @@ from bs4 import BeautifulSoup
 from langchain.tools import tool
 from pydantic import BaseModel, Field
 
-MAX_SEARCH_RESULTS = 5
-MAX_SNIPPET_CHARS = 500
-MAX_PAGE_CHARS = 3000
+MAX_SEARCH_RESULTS = 4
+MAX_SNIPPET_CHARS = 350
+MAX_PAGE_CHARS = 1500
 REQUEST_TIMEOUT_SECONDS = 10.0
 
 

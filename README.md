@@ -1,7 +1,5 @@
 # Research Assistant (Capstone Option 3)
 
-Live Demo https://neuralarch-research.streamlit.app/
-
 A multi-step **Research Assistant** built with **LangChain v1 / LangGraph (`create_agent`)**, **Groq (`ChatGroq`)**, **Tavily Search with automatic DuckDuckGo fallback**, **LangSmith tracing**, and a minimal **Streamlit** UI.
 
 It searches the web, gathers and inspects evidence, synthesizes findings, and cites verified URLs observed during the run.
@@ -14,7 +12,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the ASCII architecture diagrams and P
 
 - **Multi-Turn Persistent Chat & Sidebar History**: Continue follow-up conversations in the same chat thread, switch between saved chats in the left sidebar (`Chat History`), start `+ New Chat`, or delete old chats (persisted locally via SQLite in `.research_assistant_chats.db`).
 - **Highlight-to-Ask Selection Popup**: Highlight any word or sentence inside an assistant response to trigger a floating **💬 Ask Question** popup button and ask targeted follow-up questions about that exact excerpt.
-- **Bounded Multi-Step Agent Loop**: Uses LangChain v1 `create_agent` (compiled on LangGraph) with `ModelCallLimitMiddleware`, `ToolCallLimitMiddleware`, and `recursion_limit` to prevent runaway loops.
+- **Bounded Multi-Step Agent Loop & Rate-Limit Resilience**: Uses LangChain v1 `create_agent` (compiled on LangGraph) with `ModelCallLimitMiddleware`, `ToolCallLimitMiddleware`, `ModelFallbackMiddleware`, and automatic single-shot `openai/gpt-oss-20b` summarization fallback on Groq `429` TPM limits.
 - **Web Search with Zero-Key Fallback**: Uses **Tavily** when `TAVILY_API_KEY` is configured and automatically falls back to **DuckDuckGo (`ddgs`)** when unset or unavailable.
 - **Webpage Verification**: Optional `fetch_webpage` tool extracts readable page text (capped at 3,000 characters to avoid context overflow).
 - **Grounded Citations**: Core prompt enforces strict evidence boundaries and `[n]` inline citations backed by tool-observed URLs.
@@ -54,7 +52,8 @@ Required:
 - `GROQ_API_KEY`: Your Groq API key.
 
 Optional:
-- `GROQ_MODEL`: Defaults to `llama-3.3-70b-versatile`.
+- `GROQ_MODEL`: Primary reasoning model (e.g. `openai/gpt-oss-120b`).
+- `GROQ_SUMMARY_MODEL`: Smaller fallback/summarization model used on rate limits (defaults to `openai/gpt-oss-20b`).
 - `TAVILY_API_KEY`: Optional. If omitted, searches automatically use DuckDuckGo.
 - `LANGSMITH_API_KEY` / `LANGCHAIN_API_KEY` and `LANGSMITH_TRACING=true` / `LANGCHAIN_TRACING_V2=true`: Enables LangSmith tracing for project `capstone-research-assistant`.
 
@@ -87,6 +86,7 @@ Optional:
    ```toml
    GROQ_API_KEY = "gsk_your_groq_key"
    GROQ_MODEL = "openai/gpt-oss-120b"
+   GROQ_SUMMARY_MODEL = "openai/gpt-oss-20b"
    TAVILY_API_KEY = ""
    LANGCHAIN_TRACING_V2 = "true"
    LANGSMITH_TRACING = "true"

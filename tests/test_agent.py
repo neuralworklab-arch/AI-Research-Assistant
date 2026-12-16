@@ -31,7 +31,7 @@ def test_run_research_orchestrates_agent_and_extracts_verified_sources() -> None
     class FakeAgent:
         def invoke(self, payload, config=None):
             assert payload["messages"][0]["content"] == "What is LangSmith?"
-            assert config == {"recursion_limit": 40}
+            assert config == {"recursion_limit": 25}
             return {
                 "messages": [
                     HumanMessage(content="What is LangSmith?"),
@@ -213,3 +213,119 @@ def test_run_research_retries_without_fetch_on_groq_tool_use_failed(monkeypatch)
     assert calls == [True, False]
     assert result.ok
     assert result.answer == "Recovered via web_search only [1]."
+
+
+def test_run_research_falls_back_to_summary_model_on_429(monkeypatch) -> None:
+    import research_assistant.agent as agent_mod
+    from research_assistant.tools import SearchResult
+
+    class RateLimitedAgent:
+        def invoke(self, payload, config=None):
+            raise RuntimeError(
+                "Error code: 429 - {'error': {'message': 'Rate limit reached for model openai/gpt-oss-120b', 'code': 'rate_limit_exceeded'}}"
+            )
+
+    class FakeSummaryModel:
+        def __init__(self, **kwargs):
+            self.model = kwargs["model"]
+
+        def invoke(self, messages):
+            assert self.model == "openai/gpt-oss-20b"
+            assert any("Ubuntu 22.04" in m.content for m in messages if hasattr(m, "content"))
+            return AIMessage(content="## Summary\nInstall NVIDIA drivers via apt [1].")
+
+    monkeypatch.setattr(
+        agent_mod,
+        "run_web_search",
+        lambda query, max_results=4: (
+            [
+                SearchResult(
+                    title="Ubuntu NVIDIA Guide",
+                    url="https://ubuntu.com/server/docs/nvidia-drivers-installation",
+                    snippet="Use ubuntu-drivers install on Ubuntu 22.04.",
+                    provider="tavily",
+                )
+            ],
+            "tavily",
+            None,
+        ),
+    )
+    monkeypatch.setattr(agent_mod, "ChatGroq", FakeSummaryModel)
+
+    settings = Settings(
+        groq_api_key="gsk_test_key",
+        groq_model="openai/gpt-oss-120b",
+        groq_summary_model="openai/gpt-oss-20b",
+    )
+    result = run_research(
+        "Install NVIDIA drivers on Ubuntu 22.04",
+        settings=settings,
+        agent_override=RateLimitedAgent(),
+    )
+
+    assert result.ok
+    assert result.model_name == "openai/gpt-oss-20b"
+    assert "Install NVIDIA drivers via apt [1]." in result.answer
+    assert len(result.sources) == 1
+    assert result.sources[0]["url"] == "https://ubuntu.com/server/docs/nvidia-drivers-installation"
+
+
+def test_run_research_summarizes_when_model_call_limit_exceeded(monkeypatch) -> None:
+    import research_assistant.agent as agent_mod
+
+    class LimitReachedAgent:
+        def invoke(self, payload, config=None):
+            return {
+                "messages": [
+                    HumanMessage(content="Test query"),
+                    AIMessage(
+                        content="",
+                        tool_calls=[{"id": "c1", "name": "web_search", "args": {"query": "Test"}}],
+                    ),
+                    ToolMessage(
+                        content=(
+                            "Search Provider: duckduckgo\n\n"
+                            "[1] Title: Test Source\n"
+                            "URL: https://example.com/source\n"
+                            "Snippet: Verified detail."
+                        ),
+                        tool_call_id="c1",
+                        name="web_search",
+                    ),
+                    AIMessage(content="Model call limit exceeded (5/5)."),
+                ]
+            }
+
+    class FakeSummaryModel:
+        def __init__(self, **kwargs):
+            self.model = kwargs["model"]
+
+        def invoke(self, messages):
+            assert self.model == "openai/gpt-oss-20b"
+            return AIMessage(content="## Summary\nSynthesized from gathered source [1].")
+
+    monkeypatch.setattr(agent_mod, "ChatGroq", FakeSummaryModel)
+
+    settings = Settings(
+        groq_api_key="gsk_test_key",
+        groq_model="openai/gpt-oss-120b",
+        groq_summary_model="openai/gpt-oss-20b",
+    )
+    result = run_research("Test query", settings=settings, agent_override=LimitReachedAgent())
+
+    assert result.ok
+    assert result.model_name == "openai/gpt-oss-20b"
+    assert "Synthesized from gathered source [1]." in result.answer
+    assert len(result.sources) == 1
+
+
+def test_build_research_agent_with_fallback_middleware_compiles() -> None:
+    from research_assistant.agent import build_research_agent
+
+    settings = Settings(
+        groq_api_key="gsk_dummy",
+        groq_model="openai/gpt-oss-120b",
+        groq_summary_model="openai/gpt-oss-20b",
+    )
+    graph = build_research_agent(settings)
+    assert graph is not None

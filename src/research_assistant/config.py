@@ -9,6 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_GROQ_SUMMARY_MODEL = "openai/gpt-oss-20b"
 DEFAULT_LANGSMITH_PROJECT = "capstone-research-assistant"
 
 
@@ -18,13 +19,14 @@ class Settings:
 
     groq_api_key: str
     groq_model: str = DEFAULT_GROQ_MODEL
+    groq_summary_model: str = DEFAULT_GROQ_SUMMARY_MODEL
     tavily_api_key: str = ""
     langsmith_api_key: str = ""
     langsmith_project: str = DEFAULT_LANGSMITH_PROJECT
     tracing_enabled: bool = False
-    max_model_calls: int = 8
-    max_tool_calls: int = 5
-    recursion_limit: int = 40
+    max_model_calls: int = 5
+    max_tool_calls: int = 3
+    recursion_limit: int = 25
 
     @property
     def search_backend(self) -> str:
@@ -55,6 +57,10 @@ def load_settings(env_path: str | Path | None = None, *, override: bool = False)
 
     groq_api_key = os.getenv("GROQ_API_KEY", "").strip()
     groq_model = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip() or DEFAULT_GROQ_MODEL
+    groq_summary_model = (
+        os.getenv("GROQ_SUMMARY_MODEL", DEFAULT_GROQ_SUMMARY_MODEL).strip()
+        or DEFAULT_GROQ_SUMMARY_MODEL
+    )
     tavily_api_key = os.getenv("TAVILY_API_KEY", "").strip()
 
     langsmith_api_key = (
@@ -83,6 +89,7 @@ def load_settings(env_path: str | Path | None = None, *, override: bool = False)
     return Settings(
         groq_api_key=groq_api_key,
         groq_model=groq_model,
+        groq_summary_model=groq_summary_model,
         tavily_api_key=tavily_api_key,
         langsmith_api_key=langsmith_api_key,
         langsmith_project=langsmith_project,

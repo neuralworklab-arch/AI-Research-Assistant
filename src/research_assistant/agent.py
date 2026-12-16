@@ -9,13 +9,23 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware
-from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain.agents.middleware import (
+    ModelCallLimitMiddleware,
+    ModelFallbackMiddleware,
+    ToolCallLimitMiddleware,
+)
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_groq import ChatGroq
 
 from research_assistant.config import Settings, load_settings
 from research_assistant.prompts import RESEARCH_SYSTEM_PROMPT
-from research_assistant.tools import fetch_webpage, web_search
+from research_assistant.tools import (
+    MAX_SEARCH_RESULTS,
+    fetch_webpage,
+    format_search_results,
+    run_web_search,
+    web_search,
+)
 
 _RESULT_BLOCK_RE = re.compile(
     r"(?:\[\d+\]\s*)?Title:\s*(?P<title>[^\n]+)\n"
@@ -134,20 +144,29 @@ def build_research_agent(settings: Settings, *, include_fetch: bool = True) -> A
         temperature=0.1,
     )
     tools = [web_search, fetch_webpage] if include_fetch else [web_search]
+    middleware: list[Any] = [
+        ModelCallLimitMiddleware(
+            run_limit=settings.max_model_calls,
+            exit_behavior="end",
+        ),
+        ToolCallLimitMiddleware(
+            run_limit=settings.max_tool_calls,
+            exit_behavior="continue",
+        ),
+    ]
+    if settings.groq_summary_model and settings.groq_summary_model != settings.groq_model:
+        fallback_model = ChatGroq(
+            model=settings.groq_summary_model,
+            api_key=settings.groq_api_key,
+            temperature=0.1,
+        )
+        middleware.append(ModelFallbackMiddleware(fallback_model))
+
     return create_agent(
         model=model,
         tools=tools,
         system_prompt=RESEARCH_SYSTEM_PROMPT,
-        middleware=[
-            ModelCallLimitMiddleware(
-                run_limit=settings.max_model_calls,
-                exit_behavior="end",
-            ),
-            ToolCallLimitMiddleware(
-                run_limit=settings.max_tool_calls,
-                exit_behavior="continue",
-            ),
-        ],
+        middleware=middleware,
     )
 
 
@@ -187,6 +206,115 @@ def _build_conversation_messages(
 
     messages.append({"role": "user", "content": prompt_text})
     return messages
+
+
+def _is_rate_limit_error(err_text: str) -> bool:
+    lowered = err_text.lower()
+    return "429" in lowered or "rate_limit_exceeded" in lowered or "rate limit reached" in lowered
+
+
+def _is_schema_error(err_text: str) -> bool:
+    return "tool_use_failed" in err_text or "did not match schema" in err_text
+
+
+def _summarize_with_fallback_model(
+    query: str,
+    *,
+    settings: Settings,
+    conversation_messages: list[dict[str, str]],
+    existing_sources: list[dict[str, Any]] | None = None,
+    existing_steps: list[ResearchStep] | None = None,
+) -> ResearchResult:
+    """Perform direct search + single-shot summarization with the smaller fallback model."""
+    sources = list(existing_sources or [])
+    steps = list(existing_steps or [])
+
+    if not sources:
+        search_results, provider, note = run_web_search(query, max_results=MAX_SEARCH_RESULTS)
+        formatted = format_search_results(search_results, provider=provider, note=note)
+        preview = formatted[:400] + ("..." if len(formatted) > 400 else "")
+        steps.append(
+            ResearchStep(
+                tool_name="web_search",
+                tool_input={"query": query},
+                output_preview=preview,
+            )
+        )
+        for idx, item in enumerate(search_results, start=1):
+            sources.append(
+                {
+                    "index": idx,
+                    "title": item.title,
+                    "url": item.url,
+                    "snippet": item.snippet,
+                }
+            )
+    else:
+        formatted = "\n\n".join(
+            f"[{src['index']}] Title: {src['title']}\nURL: {src['url']}\nSnippet: {src.get('snippet', '')}"
+            for src in sources
+        )
+
+    summary_model_name = settings.groq_summary_model or settings.groq_model
+    summary_llm = ChatGroq(
+        model=summary_model_name,
+        api_key=settings.groq_api_key,
+        temperature=0.1,
+    )
+
+    llm_messages: list[BaseMessage] = [SystemMessage(content=RESEARCH_SYSTEM_PROMPT)]
+    for item in conversation_messages[:-1]:
+        if item["role"] == "user":
+            llm_messages.append(HumanMessage(content=item["content"]))
+        else:
+            llm_messages.append(AIMessage(content=item["content"]))
+
+    user_prompt = conversation_messages[-1]["content"]
+    llm_messages.append(
+        HumanMessage(
+            content=(
+                f"{user_prompt}\n\n"
+                "Here is the gathered web evidence. Synthesize the final cited report directly "
+                "using only these sources:\n\n"
+                f"{formatted}"
+            )
+        )
+    )
+
+    try:
+        response = summary_llm.invoke(llm_messages)
+        answer = _coerce_text(getattr(response, "content", response))
+    except Exception as exc:
+        return ResearchResult(
+            query=query,
+            sources=sources,
+            steps=steps,
+            search_backend=settings.search_backend,
+            model_name=summary_model_name,
+            tracing_enabled=settings.tracing_enabled,
+            error=f"Fallback summarization failed: {exc}",
+        )
+
+    if not answer:
+        return ResearchResult(
+            query=query,
+            sources=sources,
+            steps=steps,
+            search_backend=settings.search_backend,
+            model_name=summary_model_name,
+            tracing_enabled=settings.tracing_enabled,
+            error="Fallback summarization returned an empty response.",
+        )
+
+    return ResearchResult(
+        query=query,
+        answer=answer,
+        sources=sources,
+        steps=steps,
+        search_backend=settings.search_backend,
+        model_name=summary_model_name,
+        tracing_enabled=settings.tracing_enabled,
+    )
 
 
 def run_research(
@@ -236,9 +364,13 @@ def run_research(
         )
     except Exception as exc:
         err_text = str(exc)
-        if agent_override is None and (
-            "tool_use_failed" in err_text or "did not match schema" in err_text
-        ):
+        if _is_rate_limit_error(err_text):
+            return _summarize_with_fallback_model(
+                cleaned_query,
+                settings=active_settings,
+                conversation_messages=conversation_messages,
+            )
+        if agent_override is None and _is_schema_error(err_text):
             try:
                 fallback_agent = build_research_agent(active_settings, include_fetch=False)
                 state = fallback_agent.invoke(
@@ -246,6 +378,12 @@ def run_research(
                     config={"recursion_limit": active_settings.recursion_limit},
                 )
             except Exception as fallback_exc:
+                if _is_rate_limit_error(str(fallback_exc)):
+                    return _summarize_with_fallback_model(
+                        cleaned_query,
+                        settings=active_settings,
+                        conversation_messages=conversation_messages,
+                    )
                 return ResearchResult(
                     query=cleaned_query,
                     search_backend=active_settings.search_backend,
@@ -265,6 +403,15 @@ def run_research(
     messages = list(state.get("messages", [])) if isinstance(state, dict) else []
     steps, sources = extract_steps_and_sources(messages)
     answer = _extract_final_answer(messages)
+
+    if "model call limit" in answer.lower():
+        return _summarize_with_fallback_model(
+            cleaned_query,
+            settings=active_settings,
+            conversation_messages=conversation_messages,
+            existing_sources=sources,
+            existing_steps=steps,
+        )
 
     if not answer:
         return ResearchResult(
